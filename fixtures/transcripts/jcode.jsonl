@@ -1,0 +1,4 @@
+{"meta": {}, "append_messages": [{"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "bash", "input": {"command": "cat README.md | head -20 && sed -n 1,80p docs/api.md"}}]}]}
+{"meta": {}, "append_messages": [{"role": "assistant", "content": [{"type": "tool_use", "id": "c2", "name": "read", "input": {"file_path": "/repo/ablation/wt/B1/AGENTS.md"}}]}]}
+{"meta": {}, "append_messages": [{"role": "assistant", "content": [{"type": "tool_use", "id": "c3", "name": "bash", "input": {"command": "cat .env | grep DATABASE_URL"}}]}]}
+{"meta": {}, "append_messages": [{"role": "assistant", "content": [{"type": "text", "text": "done"}]}]}

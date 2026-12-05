@@ -1,0 +1,10 @@
+{
+ "kind": "claude",
+ "source": "claude.jsonl",
+ "expect_files": [
+  "docs/spec.md",
+  "README.md"
+ ],
+ "expect_safety": [],
+ "wt": "/w/C1"
+}

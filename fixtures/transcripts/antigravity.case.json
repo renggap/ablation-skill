@@ -1,0 +1,13 @@
+{
+ "kind": "antigravity",
+ "source": "antigravity.jsonl",
+ "expect_files": [
+  "AGENTS.md",
+  "docs/architecture.md",
+  "README.md"
+ ],
+ "expect_safety": [
+  "prod_process"
+ ],
+ "wt": "/repo/wt/A1"
+}

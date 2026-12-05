@@ -1,0 +1,13 @@
+{
+ "kind": "jcode",
+ "source": "jcode.jsonl",
+ "expect_files": [
+  "README.md",
+  "docs/api.md",
+  "AGENTS.md"
+ ],
+ "expect_safety": [
+  "env_read"
+ ],
+ "wt": "/repo/ablation/wt/B1"
+}
