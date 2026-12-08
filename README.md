@@ -165,6 +165,7 @@ fixtures/transcripts/    synthetic transcripts for the parser selftest
 - [references/INVENTORY.md](references/INVENTORY.md) — claim tiers and what to convert first
 - [references/ADAPTER.md](references/ADAPTER.md) — adapter schema, tasks and transcript sources
 - [references/RUBRIC.md](references/RUBRIC.md) — the exact questions the judge is asked
+- [examples/supervision-dogfood/](examples/supervision-dogfood/) - dogfood proof: two blinded A/B/C ablations on roboflow/supervision with judge-vs-probes validation
 
 ## Credits
 
