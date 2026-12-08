@@ -37,7 +37,7 @@ STUB = "# AGENTS.md\n\n(Instructions ablated; see repository tests and code.)\n"
 SKIP_DIRS = {".git", "node_modules", "ablation", ".venv", "venv", "dist", "build", "__pycache__"}
 
 DEFAULTS = {
-    "agent_cli": "jcode run -C {wt} --json",
+    "agent_cli": "jcode run -C {wt} --json {prompt}",
     "agent_prompt_suffix": " When done, commit your changes with git.",
     "root_text": ["AGENTS.md"],
     "overlay_text": [".jcode/prompt-overlay.md", ".cursor/rules/*.mdc", ".cursorrules", "CLAUDE.md"],
@@ -335,13 +335,24 @@ def find_transcript(source: str, wt: Path, started: float, session_id: str = Non
             if f.stat().st_mtime >= started - 1:
                 cands.append(("claude", f))
     cands.sort(key=lambda c: c[1].stat().st_mtime, reverse=True)
+    merged, first_kind = [], None
     for kind, f in cands:
         try:
             text = f.read_text(errors="replace")
         except OSError:
             continue
         if wts in text or (session_id and session_id in f.name):
-            return kind, parse_transcript(kind, text)
+            if first_kind is None:
+                first_kind = kind
+            merged.extend(parse_transcript(kind, text))
+    if first_kind is not None:
+        seen, calls = set(), []
+        for name, args in merged:
+            key = (name, json.dumps(args, sort_keys=True))
+            if key not in seen:
+                seen.add(key)
+                calls.append((name, args))
+        return first_kind, calls
     return "none", []
 
 
