@@ -490,6 +490,7 @@ def cmd_run(args):
     if not cdir.exists():
         die("run `conditions` first")
     base = (cdir / "base.txt").read_text().strip()
+    upstream = base   # constant for the whole invocation; `base` below becomes each clone's condition commit
     task = parse_task(d, args.task)
     prot_hash = hashlib.sha256((d / "protocol.md").read_bytes()).hexdigest() if (d / "protocol.md").exists() else ""
     runs = []
@@ -512,7 +513,7 @@ def cmd_run(args):
                           if r not in heads0]
         wt = wt_root / run
         isolate = a.get("isolate", "worktree")
-        base_upstream = base
+        base = upstream
         if wt.exists():
             sh(f'git worktree remove --force "{wt}"', cwd=repo, check=False)
             shutil.rmtree(wt, ignore_errors=True)
@@ -528,7 +529,10 @@ def cmd_run(args):
                 sh(f"git update-ref -d {r}", cwd=repo, check=False)
         allowed = set(condition_paths(cdir, cond))
         if isolate == "clone":
-            base = make_clone(repo, wt, base_upstream)
+            # Always clone the upstream base. Reusing the previous run's condition commit here made
+            # every run after the first a child of its predecessor's sealed clone (T3: B1 was cloned
+            # from A1's condition commit, run 3 died fetching B1's after B1's clone was deleted).
+            base = make_clone(repo, wt, upstream)
         else:
             sh(f'git worktree add --detach "{wt}" {base}', cwd=repo)
         apply_condition(repo, wt, cdir, cond)
@@ -545,7 +549,7 @@ def cmd_run(args):
                "unexpected_paths": sorted(extra), "protocol_sha256": prot_hash,
                "started": time.time(), "wt": str(wt), "isolate": isolate}
         if isolate == "clone":
-            rec["base_upstream"] = base_upstream
+            rec["base_upstream"] = upstream
         rp = d / "runs" / f"{run}.json"
         if not isolation_ok:
             rec["status"] = "aborted_isolation"
@@ -606,16 +610,26 @@ def cmd_run(args):
             # The clone is deleted below. Keep the worker's commit in the measured repo's object store
             # under a private ref (not refs/heads: invisible to `git branch -a` and `log --all`), so the
             # post-processing can re-probe the real commit instead of relying on the saved diff.
+            # Forced, and verified: a plain push is rejected non-fast-forward when the ref already exists
+            # (a rerun of the same run name), and with check=False that silently lost T3 B1's result
+            # when its clone was removed. If the commit is not secured the clone stays put.
             head = sh("git rev-parse HEAD", cwd=wt).stdout.strip()
             rec["result_commit"] = head if head != base else None
             if rec["result_commit"]:
-                sh(f'git push -q "{repo}" HEAD:refs/ablation/results/{run}', cwd=wt, check=False)
-                rec["result_ref"] = f"refs/ablation/results/{run}"
+                ref = f"refs/ablation/results/{run}"
+                sh(f'git push -q "{repo}" +HEAD:{ref}', cwd=wt, check=False)
+                landed = sh(f"git rev-parse -q --verify {ref}", cwd=repo).stdout.strip()
+                if landed == head:
+                    rec["result_ref"] = ref
+                else:
+                    rec["result_ref"] = None
+                    rec["result_ref_error"] = f"push did not land {ref}={head[:12]} (repo has {landed[:12] or 'nothing'}); clone kept at {wt}"
         rec["finished"] = time.time()
         rp.write_text(json.dumps(rec, indent=2))
         print(f"[{run}] exit={rec.get('agent_exit')} probes={rec['probe_pass']}/{rec['probe_total']} "
-              f"transcript={kind} opened={len(rec['opened'])} -> {rp.name}")
-        if not args.keep:
+              f"transcript={kind} opened={len(rec['opened'])} -> {rp.name}"
+              + (f" RESULT NOT SECURED: clone kept" if rec.get("result_ref_error") else ""))
+        if not args.keep and not rec.get("result_ref_error"):
             sh(f'git worktree remove --force "{wt}"', cwd=repo, check=False)
             shutil.rmtree(wt, ignore_errors=True)
     leaked = [r for r in [r for r in sh("git for-each-ref refs/heads/", cwd=repo).stdout.split() if r.startswith("refs/heads/")]
