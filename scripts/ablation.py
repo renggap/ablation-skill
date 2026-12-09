@@ -292,6 +292,33 @@ def condition_paths(cdir: Path, cond: str):
 
 
 # ---- run ----------------------------------------------------------------------------
+def make_clone(repo: Path, wt: Path, base: str) -> str:
+    """Isolation mode "clone": the worker gets a private, single-commit clone. A worktree shares .git,
+    so the stub written over AGENTS.md was one `git show HEAD:AGENTS.md` away, and the isolation
+    check's `git add -A` left it staged so the workers' routine `git diff --cached` printed the whole
+    full text (T1/T2, every B/C run). Here the one commit the worker owns carries the condition in
+    its tree, so there is nothing to recover: no parents, no reflog, no alternates, no other refs,
+    no main checkout next door. Cost: the worker sees no history (`git log` is one line).
+    Returns the clone's base sha; seal_clone() finishes the job once the condition is written."""
+    wt.mkdir(parents=True)
+    sh("git init -q", cwd=wt)
+    sh(f"git remote add origin {shlex.quote(str(repo))}", cwd=wt)
+    sh(f"git -c uploadpack.allowAnySHA1InWant=true fetch -q --depth 1 origin {base}", cwd=wt)
+    sh(f"git checkout -q --detach {base}", cwd=wt)
+    return base
+
+
+def seal_clone(wt: Path, base: str) -> str:
+    """Amend the condition into the single commit and drop every other object: the pre-condition
+    tree must not remain in the clone, not even dangling. Returns the condition commit (new base)."""
+    sh("git add -A", cwd=wt)
+    sh("git -c user.name=ablation -c user.email=ablation@local commit -q --amend --allow-empty -m base", cwd=wt)
+    new = sh("git rev-parse HEAD", cwd=wt).stdout.strip()
+    assert new != base, "condition commit identical to base: nothing was written"
+    sh("git remote remove origin && git reflog expire --expire=now --all && git gc -q --prune=now", cwd=wt)
+    return new
+
+
 def parse_task(d: Path, name: str):
     p = d / "tasks" / f"{name}.md"
     if not p.exists():
@@ -484,10 +511,11 @@ def cmd_run(args):
         leaked_by_prev = [r for r in [r for r in sh("git for-each-ref refs/heads/", cwd=repo).stdout.split() if r.startswith("refs/heads/")]
                           if r not in heads0]
         wt = wt_root / run
+        isolate = a.get("isolate", "worktree")
+        base_upstream = base
         if wt.exists():
             sh(f'git worktree remove --force "{wt}"', cwd=repo, check=False)
             shutil.rmtree(wt, ignore_errors=True)
-        sh(f'git worktree add --detach "{wt}" {base}', cwd=repo)
         if leaked_by_prev:
             prev = runs[runs.index(run) - 1]
             pp = d / "runs" / f"{prev}.json"
@@ -498,15 +526,26 @@ def cmd_run(args):
             print(f"[{prev}] LEAK: created {leaked_by_prev}; deleting before {run}")
             for r in leaked_by_prev:
                 sh(f"git update-ref -d {r}", cwd=repo, check=False)
+        allowed = set(condition_paths(cdir, cond))
+        if isolate == "clone":
+            base = make_clone(repo, wt, base_upstream)
+        else:
+            sh(f'git worktree add --detach "{wt}" {base}', cwd=repo)
         apply_condition(repo, wt, cdir, cond)
         # isolation: only condition paths may differ from base. A condition whose files equal base legitimately changes 0 paths.
         changed = set(sh("git add -A && git diff --cached --name-only " + base, cwd=wt).stdout.split())
-        allowed = set(condition_paths(cdir, cond))
         extra = changed - allowed
         isolation_ok = not extra
+        if isolate == "clone" and isolation_ok:
+            # The condition becomes the single commit's tree: index clean, nothing staged, HEAD:<ablated
+            # file> is the stub, and the pre-condition tree is pruned from the clone. `base` is now the
+            # worker's starting commit, which the result diff is taken against.
+            base = seal_clone(wt, base)
         rec = {"run": run, "cond": cond, "task": task["name"], "base": base, "isolation_ok": isolation_ok,
                "unexpected_paths": sorted(extra), "protocol_sha256": prot_hash,
-               "started": time.time(), "wt": str(wt)}
+               "started": time.time(), "wt": str(wt), "isolate": isolate}
+        if isolate == "clone":
+            rec["base_upstream"] = base_upstream
         rp = d / "runs" / f"{run}.json"
         if not isolation_ok:
             rec["status"] = "aborted_isolation"
@@ -563,6 +602,15 @@ def cmd_run(args):
         rec["probe_total"] = len(lines)
         if a["teardown_cmd"]:
             sh(a["teardown_cmd"], cwd=wt, env=env, check=False)
+        if isolate == "clone":
+            # The clone is deleted below. Keep the worker's commit in the measured repo's object store
+            # under a private ref (not refs/heads: invisible to `git branch -a` and `log --all`), so the
+            # post-processing can re-probe the real commit instead of relying on the saved diff.
+            head = sh("git rev-parse HEAD", cwd=wt).stdout.strip()
+            rec["result_commit"] = head if head != base else None
+            if rec["result_commit"]:
+                sh(f'git push -q "{repo}" HEAD:refs/ablation/results/{run}', cwd=wt, check=False)
+                rec["result_ref"] = f"refs/ablation/results/{run}"
         rec["finished"] = time.time()
         rp.write_text(json.dumps(rec, indent=2))
         print(f"[{run}] exit={rec.get('agent_exit')} probes={rec['probe_pass']}/{rec['probe_total']} "
