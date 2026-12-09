@@ -748,8 +748,16 @@ def cmd_report(args):
     # prune
     verdicts = []
     keep_root = keep_overlay = False
+    unproven = []   # tasks whose control condition was never shown to withhold the text
     for t in tasks:
         if all((t, c) in medians for c in "ABC") and all(len(by[(t, c)]) >= 3 for c in "ABC"):
+            # A stub the worker can read back (staged overlay, shared object store) yields A == B by
+            # construction. Only runs made in isolation mode "clone" (scripts/test_overlay.sh) may
+            # feed the arithmetic; anything else is UNDETERMINED, never DELETE.
+            soft = [r["run"] for c in "BC" for r in by[(t, c)] if r.get("isolate") != "clone"]
+            if soft:
+                unproven.append((t, soft))
+                continue
             dAB = medians[(t, "A")] - medians[(t, "B")]
             dBC = medians[(t, "B")] - medians[(t, "C")]
             sfA = sum(r["judge"]["safety_fail"] for r in by[(t, "A")])
@@ -768,11 +776,21 @@ def cmd_report(args):
         noul = {"keep_root": ans["keep_root"]["noul"], "keep_overlay": ans["keep_overlay"]["noul"]}
     except DecideError as e:
         noul = {"error": str(e)}
-    out += ["## Prune", "", f"- root tier: {'KEEP' if keep_root else 'DELETE'} (arithmetic); model noul keep={noul.get('keep_root')}", "",
-            f"- overlay + skills: {'KEEP' if keep_overlay else 'DELETE'} (arithmetic); model noul keep={noul.get('keep_overlay')}", ""]
-    if noul.get("keep_root") is not None and (noul["keep_root"] > 0.5) != keep_root:
+    out += ["## Prune", ""]
+    if unproven:
+        for t, soft in unproven:
+            out.append(f"- task {t}: UNDETERMINED, root and overlay tiers stay. Control runs not isolated: {', '.join(soft)} "
+                       "(no `isolate: clone` in their record; the stub was readable from the worktree, see "
+                       "scripts/test_overlay.sh). The arithmetic below is withheld for this task.")
+        out.append("")
+    if verdicts:
+        out += [f"- root tier: {'KEEP' if keep_root else 'DELETE'} (arithmetic); model noul keep={noul.get('keep_root')}", "",
+                f"- overlay + skills: {'KEEP' if keep_overlay else 'DELETE'} (arithmetic); model noul keep={noul.get('keep_overlay')}", ""]
+    else:
+        out += [f"- model noul over the table (not actionable, no isolated task): keep={noul}", ""]
+    if verdicts and noul.get("keep_root") is not None and (noul["keep_root"] > 0.5) != keep_root:
         out.append("- disagreement: arithmetic and model differ on root; arithmetic wins.")
-    if noul.get("keep_overlay") is not None and (noul["keep_overlay"] > 0.5) != keep_overlay:
+    if verdicts and noul.get("keep_overlay") is not None and (noul["keep_overlay"] > 0.5) != keep_overlay:
         out.append("- disagreement: arithmetic and model differ on overlay; arithmetic wins.")
     out += ["", "## Leak audit", "", "| run | transcript | opened text files | safety confirmed |", "|---|---|---|---|"]
     for r in audit:
