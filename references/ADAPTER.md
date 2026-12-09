@@ -17,6 +17,8 @@ the repo root. `{wt}` is replaced with the worktree path at run time.
 | `teardown_cmd` | `""` | Run after probes, before `git worktree remove`. |
 | `env` | `{}` | Extra env vars for the agent and verify (e.g. a test DB URL per run). `{run}` = `A1`, `B2`... |
 | `transcript_source` | `"auto"` | `auto` (detect), `antigravity`, `jcode`, `codex`, `claude`, `none`. See below. |
+| `isolate` | `"worktree"` | `clone` = each run gets a private single-commit clone of the sealed condition under `wt_root` (default: beside the checkout), with no remote, no alternates and no shared refs; the result is pushed back to `refs/ablation/results/<run>`. Records carry `isolate: clone`. Only clone-mode controls may feed the prune arithmetic. Does not stop the agent fetching the public repository. |
+| `treated` | (run record, not the adapter) | Set `"treated": "<reason>"` on a record the leak audit found was exposed. `report` lists it, drops it from the table and the arithmetic, and reports a cell left under 3 replicates as under-powered. |
 | `judge_model` | `"antdigital/lingdt-decision-fast-1.0:free"` | OpenRouter Decisions model. Any model from `/api/v1/models?output_modalities=decisions`. |
 | `prune_delta` | `2` | Pre-registered threshold: larger text set is kept only if its median total beats the smaller by >= this on any task. |
 | `replicates` | `3` | Default replicates per cell. |

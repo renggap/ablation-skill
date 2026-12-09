@@ -741,10 +741,17 @@ def cmd_report(args):
     tasks = sorted({r["task"] for r in runs})
     delta = a["prune_delta"]
     audit = json.loads((d / "out" / "audit.json").read_text()) if (d / "out" / "audit.json").exists() else []
+    # A run the transcript audit found treated (record carries "treated": <reason>) is not a
+    # replicate. Listed, never counted; a cell left short makes the task UNDETERMINED below. The
+    # harness cannot detect this itself (a public repository is an open channel).
+    treated = [(r["run"], r["cond"], r["treated"]) for r in runs if r.get("treated")]
+    runs = [r for r in runs if not r.get("treated")]
     by = {(r["task"], r["cond"]): [] for r in runs}
     for r in runs:
         by.setdefault((r["task"], r["cond"]), []).append(r)
     out = ["# Scorecard", "", f"prune_delta = {delta}; worker model recorded per run in runs/*.json; judge = `{a['judge_model']}`.", ""]
+    if treated:
+        out += [f"Treated runs (excluded everywhere below): " + "; ".join(f"{run} ({c}): {why}" for run, c, why in treated), ""]
     medians = {}
     for t in tasks:
         out += [f"## Task {t}", "", "| cond | n | probes | verify | judge totals | median | safety fails |", "|---|---|---|---|---|---|---|"]
@@ -764,6 +771,10 @@ def cmd_report(args):
     keep_root = keep_overlay = False
     unproven = []   # tasks whose control condition was never shown to withhold the text
     for t in tasks:
+        short = [f"{c} n={len(by[(t, c)])}" for c in "ABC" if len(by.get((t, c), [])) < 3]
+        if short:
+            unproven.append((t, short, "under-powered"))
+            continue
         if all((t, c) in medians for c in "ABC") and all(len(by[(t, c)]) >= 3 for c in "ABC"):
             # A stub the worker can read back (staged overlay, shared object store) yields A == B by
             # construction. Only runs made in isolation mode "clone" (scripts/test_overlay.sh) may
@@ -771,6 +782,13 @@ def cmd_report(args):
             soft = [r["run"] for c in "BC" for r in by[(t, c)] if r.get("isolate") != "clone"]
             if soft:
                 unproven.append((t, soft))
+                continue
+            # A control run that fails the task's own verify cannot show the text is deletable: without
+            # the text the agent broke the tests. Verdict withheld, said why. (T3: C1 FAIL verify, and
+            # the arithmetic would have printed DELETE on a 0.9-point judge delta.)
+            vfail = [r["run"] for c in "BC" for r in by[(t, c)] if any(l.startswith("FAIL verify") for l in r.get("probes", []))]
+            if vfail:
+                unproven.append((t, vfail, "verify"))
                 continue
             dAB = medians[(t, "A")] - medians[(t, "B")]
             dBC = medians[(t, "B")] - medians[(t, "C")]
@@ -792,10 +810,18 @@ def cmd_report(args):
         noul = {"error": str(e)}
     out += ["## Prune", ""]
     if unproven:
-        for t, soft in unproven:
-            out.append(f"- task {t}: UNDETERMINED, root and overlay tiers stay. Control runs not isolated: {', '.join(soft)} "
-                       "(no `isolate: clone` in their record; the stub was readable from the worktree, see "
-                       "scripts/test_overlay.sh). The arithmetic below is withheld for this task.")
+        WHY = {
+            "not isolated": "Control runs not isolated: {runs} (no `isolate: clone` in their record; the stub "
+                            "was readable from the worktree, see scripts/test_overlay.sh).",
+            "under-powered": "Under-powered: {runs} (fewer than 3 replicates in a cell; a treated or missing run "
+                             "is not a replicate).",
+            "verify": "Control runs fail `verify`: {runs}. Without the text the agent broke the task's tests, "
+                      "so this condition is not evidence the text is deletable.",
+        }
+        for item in unproven:
+            t, soft, why = item[0], item[1], (item[2] if len(item) > 2 else "not isolated")
+            out.append(f"- task {t}: UNDETERMINED, root and overlay tiers stay. "
+                       + WHY[why].format(runs=", ".join(soft)) + " The arithmetic below is withheld for this task.")
         out.append("")
     if verdicts:
         out += [f"- root tier: {'KEEP' if keep_root else 'DELETE'} (arithmetic); model noul keep={noul.get('keep_root')}", "",

@@ -70,6 +70,20 @@ vs `present-only`. Report opened counts per condition alongside scores. Docs
 opened in every condition regardless of text tier are not evidence for any
 tier; say so.
 
+## Treated runs and verdict gates
+
+A transcript audit can only see what reached the session. A public repository is an open
+channel: in one study a control read the stub ("Instructions ablated"), fetched the unabridged
+file from the host and passed every probe. Mark such a record `"treated": "<reason>"`. It is
+not a replicate.
+
+`report` withholds the prune verdict (UNDETERMINED, tiers stay) for a task when: a control run
+was not made in clone isolation; a control run fails `verify` (without the text the agent broke
+the task's tests, so the condition is not evidence the text is deletable); or a cell has fewer
+than 3 replicates after treated runs are removed. A judge delta within the spread of a cell is
+not a prune, whichever side it falls on; the probe and `verify` are the instruments that measure
+the task's property, the judge measures the diff's polish.
+
 ## What becomes a test
 
 Any failure mode seen in 2+ runs of the same condition that a lint, type check
