@@ -471,15 +471,33 @@ def cmd_run(args):
             runs.append(f"{cond}{i}")
     if args.only:
         runs = [r for r in runs if any(fnmatch.fnmatch(r, o) for o in args.only.split(","))]
-    wt_root = d / "wt"
-    wt_root.mkdir(exist_ok=True)
+    # Workers share this repo's .git, so a worker's `git checkout -b` would outlive its worktree and be
+    # readable by every later run (T2: run C2 read A2's branch). Refs are therefore part of isolation:
+    # anything under refs/heads/ that this invocation did not start with is a leak, recorded on the run
+    # that created it and deleted before the next run starts.
+    heads0 = set([r for r in sh("git for-each-ref refs/heads/", cwd=repo).stdout.split() if r.startswith("refs/heads/")])
+    wt_root = Path(a.get("wt_root") or (d / "wt"))   # adapter may move worktrees out of the measured checkout
+    wt_root.mkdir(parents=True, exist_ok=True)
+    leaked_by_prev = []
     for run in runs:
         cond = run[0]
+        leaked_by_prev = [r for r in [r for r in sh("git for-each-ref refs/heads/", cwd=repo).stdout.split() if r.startswith("refs/heads/")]
+                          if r not in heads0]
         wt = wt_root / run
         if wt.exists():
             sh(f'git worktree remove --force "{wt}"', cwd=repo, check=False)
             shutil.rmtree(wt, ignore_errors=True)
         sh(f'git worktree add --detach "{wt}" {base}', cwd=repo)
+        if leaked_by_prev:
+            prev = runs[runs.index(run) - 1]
+            pp = d / "runs" / f"{prev}.json"
+            prec = json.loads(pp.read_text()) if pp.exists() else {}
+            prec["leaked_refs"] = [r.removeprefix("refs/heads/") for r in leaked_by_prev]
+            prec["leak_note"] = "worker created branch ref(s) in the shared .git; visible to later runs until deleted here"
+            pp.write_text(json.dumps(prec, indent=2))
+            print(f"[{prev}] LEAK: created {leaked_by_prev}; deleting before {run}")
+            for r in leaked_by_prev:
+                sh(f"git update-ref -d {r}", cwd=repo, check=False)
         apply_condition(repo, wt, cdir, cond)
         # isolation: only condition paths may differ from base. A condition whose files equal base legitimately changes 0 paths.
         changed = set(sh("git add -A && git diff --cached --name-only " + base, cwd=wt).stdout.split())
@@ -552,6 +570,15 @@ def cmd_run(args):
         if not args.keep:
             sh(f'git worktree remove --force "{wt}"', cwd=repo, check=False)
             shutil.rmtree(wt, ignore_errors=True)
+    leaked = [r for r in [r for r in sh("git for-each-ref refs/heads/", cwd=repo).stdout.split() if r.startswith("refs/heads/")]
+              if r not in heads0]
+    if leaked:   # the last run has no successor to catch its leak
+        rec["leaked_refs"] = [r.removeprefix("refs/heads/") for r in leaked]
+        rec["leak_note"] = "worker created branch ref(s) in the shared .git; deleted at end of run"
+        rp.write_text(json.dumps(rec, indent=2))
+        print(f"[{runs[-1]}] LEAK: created {leaked}; deleting")
+        for r in leaked:
+            sh(f"git update-ref -d {r}", cwd=repo, check=False)
 
 
 # ---- audit --------------------------------------------------------------------------
